@@ -20,3 +20,43 @@ Instead of using hardcoded values, the function accepts configuration settings f
 - **Safe File Writing & Logging:** Parses the response with `response.json()` and writes it to disk inside a `try/except` block so file-saving failures are caught cleanly. Each step is recorded via Python's `logging` module into timestamped log files under `logs/`, and the function returns `True` or `False` so `main.py` knows whether to proceed to the load stage.
 
 _(Note: The `modules/extract_function.py` file contains line-by-line comments to help understand exactly how the code works.)_
+
+## Load Stage
+
+The loading stage transfers the extracted local JSON files into an AWS S3 bucket and ingests them into Snowflake, ready for transformation. The process consists of three main parts:
+
+- **AWS Bucket Setup:**
+  - **Storage & Security:** Created an AWS S3 bucket with server-side encryption to store the raw BikePoint JSON snapshots.
+  - **Access Management:** Configured IAM permissions with an IAM User (whose access keys are stored securely in the .env file locally and in Kestra for automated runs) for the Python upload script, and an IAM Role to establish a trust relationship with Snowflake.
+
+- **Python Loading Script (`modules/load_function.py`):**
+  - **Automated Uploads:** Uses the `boto3` library to connect to AWS S3. The script loops through the local `data/` directory and uploads each JSON file to the S3 bucket using its original filename.
+  - **Logging & Cleanup:** Logs each successful upload via Python's `logging` module and deletes the local copy using `os.remove` once uploaded.
+  - _(Note: The `modules/load_function.py` file contains comments explaining how the upload function works.)_
+
+- **Snowflake Integration:**
+  - **Storage Integration:** Created a `STORAGE INTEGRATION` to link Snowflake to S3, passing the generated Snowflake details from `DESC INTEGRATION` back into the AWS IAM Role trust policy.
+  - **External Stage:** Set up an external `STAGE` pointing to the S3 bucket with an inline `JSON` `FILE_FORMAT` (`STRIP_OUTER_ARRAY = TRUE`, `ALLOW_DUPLICATE = FALSE`). Because the BikePoint API returns all docking stations inside a single outer JSON array, stripping that outer array loads each docking station as its own row.
+  - **Raw Table & Snowpipe Setup:** Created a `raw` landing table with a `VARIANT` column (`json`) for each station payload and a `STRING` column (`filename`) populated from `metadata$filename` (which preserves the extraction timestamp). After validating the load with an initial `COPY INTO`, automated ingestion was configured using a Snowpipe (`auto_ingest = true`).
+
+## Code Modularisation
+
+Once the standalone extract and load scripts were tested (archived in `archive/`), the code was split into reusable modules inside the `modules/` folder and coordinated by a central script (`main.py`). At runtime, `main.py` generates the run timestamp (`YYYY-MM-DD HH-MM-SS`), initialises timestamped logging in the `logs/` folder, loads AWS credentials from environment variables, and controls the pipeline flow using a `True`/`False` check so the upload only runs if extraction succeeds.
+
+The reusable modules are:
+
+- **`modules/extract_function.py`:** Contains `extract_to_json()`, which calls the TfL BikePoint API, handles HTTP status codes and retries, and saves the live snapshot to `data/{timestamp}.json`.
+- **`modules/load_function.py`:** Contains `load_to_s3()`, which connects to AWS S3 using `boto3`, uploads all JSON files from `data/`, logs each upload, and deletes the local copies.
+
+## Orchestration & Automation
+
+To automate data collection and warehouse ingestion, scheduled runs and event-driven loading were configured across Kestra and Snowflake:
+
+- **Kestra Workflow:**
+  - **15-Minute Schedule:** Configured to run automatically every 15 minutes (`cron: "*/15 * * * *"`, `UTC`), capturing frequent availability snapshots throughout the day. Missed schedule recovery is disabled (`recoverMissedSchedules: NONE`) so the workflow does not attempt to backfill historical intervals after a pause, as the BikePoint API only returns live availability.
+  - **Automated Python Execution:** Clones the GitHub repository into a clean working directory, spins up an isolated Python 3.12 container, installs packages from `requirements.txt`, and executes `python main.py`.
+  - **Secrets Management:** AWS credentials and the target bucket name (`AWS_ACCESS_KEY`, `AWS_SECRET_ACCESS_KEY`, and `AWS_BUCKET_NAME`) are stored securely in Kestra and injected as environment variables at runtime.
+
+- **Snowflake Snowpipe:**
+  - **Auto-Ingest Pipe:** Created with `auto_ingest = true` to continuously load newly uploaded JSON files from the external stage into the `raw` table.
+  - **AWS S3 Event Notifications:** Configured S3 bucket notifications to alert Snowflake's notification queue whenever a new JSON file arrives, triggering ingestion automatically while avoiding duplicate loads of previously ingested filenames.
