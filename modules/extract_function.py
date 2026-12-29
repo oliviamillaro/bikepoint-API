@@ -48,7 +48,7 @@ def extract_to_json(url: str, data_dir: str, timestamp: str, max_attempts: int, 
             
             except Exception as e:
                 print(f'An error occured when saving the JSON: {e}')
-                logger.error(f'An error occured when saving the JSON: {e}')
+                logger.error(f'An error occurred when saving the JSON: {e}')
             break
 
     #If status code not good it will fail, print status code and then break
