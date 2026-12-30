@@ -87,7 +87,7 @@ To automate data collection and warehouse ingestion, scheduled runs and event-dr
 - **Kestra Workflow:**
   - **15-Minute Schedule:** Configured to run automatically every 15 minutes (`cron: "*/15 * * * *"`, `UTC`), capturing frequent availability snapshots throughout the day. Missed schedule recovery is disabled (`recoverMissedSchedules: NONE`) so the workflow does not attempt to backfill historical intervals after a pause, as the BikePoint API only returns live availability.
   - **Automated Python Execution:** Clones the GitHub repository into a clean working directory, spins up an isolated Python 3.12 container, installs packages from `requirements.txt`, and executes `python main.py`.
-  - **Secrets Management:** AWS credentials and the target bucket name (`AWS_ACCESS_KEY`, `AWS_SECRET_ACCESS_KEY`, and `AWS_BUCKET_NAME`) are stored securely in Kestra and injected as environment variables at runtime.
+  - **Secrets Management:** AWS credentials and the target bucket name (`AWS_ACCESS_KEY`, `AWS_SECRET_ACCESS_KEY`, and `AWS_BUCKET_NAME`) are stored securely in Kestra and loaded as environment variables at runtime.
 
 - **Snowflake Snowpipe:**
   - **Auto-Ingest Pipe:** Created with `auto_ingest = true` to continuously load newly uploaded JSON files from the external stage into the `raw` table.
