@@ -60,3 +60,19 @@ To automate data collection and warehouse ingestion, scheduled runs and event-dr
 - **Snowflake Snowpipe:**
   - **Auto-Ingest Pipe:** Created with `auto_ingest = true` to continuously load newly uploaded JSON files from the external stage into the `raw` table.
   - **AWS S3 Event Notifications:** Configured S3 bucket notifications to alert Snowflake's notification queue whenever a new JSON file arrives, triggering ingestion automatically while avoiding duplicate loads of previously ingested filenames.
+
+## Transform Stage (Snowflake)
+
+Once the raw JSON payloads land in Snowflake via Snowpipe, an incremental SQL pipeline (`snowflake_transformations.sql`) flattens the docking station snapshots and models them into reporting tables for availability analysis. All layers are materialised as tables so Snowflake Streams can track row-level changes without re-parsing raw JSON on every query.
+
+- **Base Layer (`raw` -> `bikepoint_basetable`):**
+  - **JSON Flattening & Pivoting:** Extracts top-level station fields (`id`, `lat`, `lon`, `commonName`), derives `extract_time` from `filename`, flattens `additionalProperties` using `LATERAL FLATTEN`, and pivots key attributes (such as `NbBikes`, `NbEBikes`, `NbEmptyDocks`, `NbDocks`, and `TerminalName`) into columns.
+  - **Incremental Refresh:** Tracked by `raw_stream` and refreshed via `base_refresh()`, inserting new snapshots inside a transaction with rollback on error.
+- **Silver Layer (`bikepoint_basetable` -> `bikepoint_fact`, `bikepoint_dim_properties`, `bikepoint_dim_location`):**
+  - **Fact Table (`bikepoint_fact`):** Stores bike and dock counts per station and `extract_time` snapshot, alongside `modified`.
+  - **Dimension Tables:** Separates hardware and docking status (`bikepoint_dim_properties`) from station names and coordinates (`bikepoint_dim_location`), maintained with `MERGE` statements in `silver_refresh()` after staging `base_stream` in a temporary table.
+- **Gold Layer (`bikepoint_fact` + `bikepoint_dim_location` -> `bikepoint_hourly_availability`):**
+  - **Popular Times Aggregation:** Converts `extract_time` from `UTC` to `Europe/London` and aggregates `day`, `hour_of_day`, average bike/dock counts, average percentage full (`DIV0`), and snapshot counts. Updated incrementally in `gold_refresh()` using `fact_stream`.
+- **Task Chaining:** `run_base_refresh`, `run_silver_refresh`, and `run_gold_refresh` are chained with `AFTER` dependencies and guarded by `SYSTEM$STREAM_HAS_DATA(...)` so empty runs do not waste compute.
+
+_(Note: The `snowflake_transformations.sql` script contains the full SQL for more detail.)_
